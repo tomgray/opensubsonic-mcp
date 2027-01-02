@@ -69,11 +69,12 @@ type Options struct {
 
 // Server registers OpenSubsonic read and optional write tools on an *mcp.Server.
 type Server struct {
-	client     Client
-	engine     *QueryEngine
-	logger     *slog.Logger
-	mcp        *mcp.Server
-	playlistMu sync.Mutex
+	client      Client
+	engine      *QueryEngine
+	logger      *slog.Logger
+	mcp         *mcp.Server
+	playlistMu  sync.Mutex
+	playQueueMu sync.Mutex
 }
 
 // New builds a Server and statically registers all enabled tools without calling upstream.

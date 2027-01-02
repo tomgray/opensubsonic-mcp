@@ -18,7 +18,7 @@ Turn your music collection into a conversation — ask for exactly what you're i
 - **Smart library queries** — filter and sort tracks, albums, and artists by rating, starred status, play count, last-played date, genre, or year in a single call, returning only the fields the agent needs.
 - **Similarity & artist discovery** — fetch similar tracks, artist bios and similar artists, artist top tracks, and (when supported) sonic similarity matches and paths.
 - **Playlist management** — browse playlists, create new ones, append tracks, edit metadata, and remove tracks with index verification so edits never drop the wrong song.
-- **Play queue, ratings & stars** — inspect or replace your play queue, star or rate tracks, albums, and artists, and record scrobbles.
+- **Play queue, ratings & stars** — inspect, append/play-next (including whole albums), trim, replace, or clear your play queue, star or rate tracks, albums, and artists, and record scrobbles.
 - **Library visibility & scans** — list music folders and genres, check server info and scan status, or trigger a library rescan.
 - **Fine-grained permission controls** — reads, creates, updates, deletions, and scans are separate tools, with `--read-only` to disable mutations entirely.
 
@@ -114,7 +114,7 @@ Reload your MCP servers or start a new session if your client requires it, then 
 
 ## Tools
 
-`opensubsonic-mcp` exposes 31 MCP tools (18 read-only, 13 write). Pass `--read-only` to hide and disable all write tools. See [TOOLS.md](TOOLS.md) for the full list.
+`opensubsonic-mcp` exposes 33 MCP tools (18 read-only, 15 write). Pass `--read-only` to hide and disable all write tools. See [TOOLS.md](TOOLS.md) for the full list.
 
 ## Development
 

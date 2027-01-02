@@ -2,7 +2,7 @@
 
 `opensubsonic-mcp` is written in Go and packaged with Nix Flakes. It is a standalone `stdio` Model Context Protocol (MCP) server for OpenSubsonic-compatible music servers (`v=1.16.1`, `f=json`, ID3 tag model).
 
-> Status: Complete v1 implementation (all 4 phases: CLI/config, OpenSubsonic HTTP client, domain/projection/query engine, and all 31 MCP tools with E2E and opt-in live conformance tests). See [docs/designs/opensubsonic-mcp.md](docs/designs/opensubsonic-mcp.md) for the full design.
+> Status: Complete v1 implementation (all 4 phases: CLI/config, OpenSubsonic HTTP client, domain/projection/query engine, and all 33 MCP tools with E2E and opt-in live conformance tests). See [docs/designs/opensubsonic-mcp.md](docs/designs/opensubsonic-mcp.md) for the full design.
 
 ## Build, Dev Shell & Tests
 

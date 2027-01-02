@@ -67,14 +67,15 @@ It connects an AI agent harness (such as Claude Code, Antigravity, or Cursor) to
     *   `--read-only` hides all mutating tools (including `start_scan`) from `tools/list` and rejects calls to them.
     *   When `--read-only` is unset, `start_scan` is statically listed and the upstream server enforces admin permissions on invocation.
 
-### CUJ 5: Creating or Replacing the User's Play Queue
+### CUJ 5: Managing the User's Play Queue
 
-*   **Given:** The harness permits `get_play_queue` and `set_play_queue` (`destructiveHint: true`).
-*   **When:** The user asks to queue a list of tracks (optionally checking `get_play_queue` first) and the agent calls `set_play_queue` with non-empty `track_ids` and optional `current_index` or `current_track_id`.
+*   **Given:** The harness permits `get_play_queue`, `add_to_play_queue`, `remove_play_queue_tracks`, and `set_play_queue` (`destructiveHint: true` on `remove_play_queue_tracks` and `set_play_queue`).
+*   **When:** The user asks to enqueue tracks or whole albums (replacing, appending, or playing next), trim finished tracks before the active track, remove specific verified queue entries, or clear the queue.
 *   **Then:**
-    *   The server validates non-empty `track_ids` and `current_index` bounds or `current_track_id` membership.
-    *   It selects indexed or legacy queue endpoints based on advertised server capability (§3).
-    *   It updates the cross-device queue and returns the queued count plus any fallback note.
+    *   `add_to_play_queue` expands `album_ids` via `getAlbum` before acquiring `playQueueMu`, inserts tracks at the end or immediately after the live `current_index`, and preserves live `current_index` and `position_ms` (or initializes `current_index = 0` when empty).
+    *   `remove_play_queue_tracks` verifies `{index, track_id}` pairs (rejecting the active track) or trims `0..current_index-1` while keeping `position_ms` intact; removing all non-active tracks clears the queue.
+    *   `set_play_queue` validates `track_ids` (clearing the queue on explicit `track_ids: []`) and `current_index`/`current_track_id` bounds or membership.
+    *   All play-queue tools select indexed or legacy endpoints based on advertised server capability (§3), returning effective cursor metadata plus any `fallback_note`.
 
 ## Technical Plan (Architecture)
 
@@ -132,7 +133,7 @@ Stdlib `net/http` client targeting OpenSubsonic JSON endpoints (`v=1.16.1`, `f=j
 
 #### `internal/mcpserver`
 
-Registers tools via [`github.com/modelcontextprotocol/go-sdk/mcp`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk/mcp) (`mcp.AddTool[In, any]`, omitting `OutputSchema` so dynamically projected JSON passes in `TextContent`) over `mcp.IOTransport` (`Reader: os.Stdin`, `Writer:` captured `os.Stdout`). Propagates MCP `notifications/cancelled` to handler `context.Context`. Houses domain mapping, `fields` projection, query planning, `TopKHeap[T]`, `Reservoir[T]`, playlist verification with `playlistMu`, and `--read-only` gating.
+Registers tools via [`github.com/modelcontextprotocol/go-sdk/mcp`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk/mcp) (`mcp.AddTool[In, any]`, omitting `OutputSchema` so dynamically projected JSON passes in `TextContent`) over `mcp.IOTransport` (`Reader: os.Stdin`, `Writer:` captured `os.Stdout`). Propagates MCP `notifications/cancelled` to handler `context.Context`. Houses domain mapping, `fields` projection, query planning, `TopKHeap[T]`, `Reservoir[T]`, playlist verification with `playlistMu`, play-queue mutations with `playQueueMu`, and `--read-only` gating.
 
 #### `internal/testfake`
 
@@ -198,14 +199,14 @@ Every tool sets all four `ToolAnnotations` explicitly (`ReadOnlyHint` = `RO`, `D
 
 *   **`Destr = true` rationale:** `start_scan` triggers server-wide re-indexing load, and `set_scrobble` irreversibly mutates play history. `update_playlist_metadata` and `remove_rating` carry `Destr = false` as reversible updates (note `comment: ""` clears comment text and `public: true` widens visibility on multi-user servers).
 *   **`Open = true` rationale:** `set_scrobble` is the sole `Open = true` tool because servers may forward scrobbles to external services (Last.fm, ListenBrainz).
-*   **`--read-only` enforcement:** Omits all 13 write tools (including `start_scan`) from registration so `tools/list` hides them and `go-sdk` rejects calls to them as unknown tools.
-*   **Closed-set parameter enums:** Tool JSON schemas enforce `enum` constraints on `sort_by`, `played_state`, `target_type`, and `mode` (omitting `""` on optional `sort_by` and `played_state`, so omitted keys are valid while explicit `""` is rejected upfront with `IsError: true`).
+*   **`--read-only` enforcement:** Omits all 15 write tools (including `start_scan`) from registration so `tools/list` hides them and `go-sdk` rejects calls to them as unknown tools.
+*   **Closed-set parameter enums:** Tool JSON schemas enforce `enum` constraints on `sort_by`, `played_state`, `target_type`, `mode`, and `add_to_play_queue.position` (omitting `""` on optional `sort_by`, `played_state`, and `position`, so omitted keys are valid while explicit `""` is rejected upfront with `IsError: true`).
 
 **Shared tool guardrails:**
 
-*   **Play-queue capability gate:** `get_play_queue`, `set_play_queue`, and `delete_play_queue` switch between `*ByIndex` and legacy endpoints using the cached `indexBasedQueue` flag from the lazy capability probe (§1).
-*   **Batch caps:** ID/pair arrays (`track_ids`, `album_ids`, `artist_ids`, `pairs`) cap at `500` items per call even when `formPost = true` (on `set_star`/`remove_star`, the `500` cap applies to the combined sum across all three arrays; non-`formPost` requests remain bounded by the `2048`-byte `GET` ceiling).
-*   **Playlist serialization:** `add_playlist_tracks`, `update_playlist_metadata`, `remove_playlist_tracks`, and `delete_playlist` serialize via one in-process `playlistMu sync.Mutex` (held across both `GetPlaylist` and `UpdatePlaylist` in `remove_playlist_tracks`; `get_playlist` does not acquire it, and `Lock` does not preempt on `ctx.Done()` while queued).
+*   **Play-queue capability gate:** `get_play_queue`, `add_to_play_queue`, `remove_play_queue_tracks`, `set_play_queue`, and `delete_play_queue` switch between `*ByIndex` and legacy endpoints using the cached `indexBasedQueue` flag from the lazy capability probe (§1).
+*   **Batch caps:** ID/pair arrays (`track_ids`, `album_ids`, `artist_ids`, `pairs`) cap at `500` items per call even when `formPost = true` (on `set_star`/`remove_star`, the `500` cap applies to the combined sum across all three arrays; on `add_to_play_queue`, `album_ids` caps at `50` albums and `500` resolved tracks while leaving total resulting queue length uncapped; non-`formPost` requests remain bounded by the `2048`-byte `GET` ceiling).
+*   **Playlist & play-queue serialization:** `add_playlist_tracks`, `update_playlist_metadata`, `remove_playlist_tracks`, and `delete_playlist` serialize via one in-process `playlistMu sync.Mutex` (held across both `GetPlaylist` and `UpdatePlaylist` in `remove_playlist_tracks`; `get_playlist` does not acquire it). `add_to_play_queue`, `remove_play_queue_tracks`, `set_play_queue`, and `delete_play_queue` serialize via `playQueueMu sync.Mutex` (held across `getPlayQueue*` and `savePlayQueue*`, with `add_to_play_queue` resolving `album_ids` via `getAlbum` before locking; `get_play_queue` does not acquire it). `Lock` does not preempt on `ctx.Done()` while queued.
 *   **Permission errors:** Upstream Error `50` (`readonly: true` playlists, missing `adminRole` on `start_scan`, or insufficient permission) maps uniformly to permission denied (§5).
 
 #### Read Tools (18)
@@ -233,9 +234,9 @@ All 18 read tools carry annotations `RO: true / Destr: false / Idemp: true / Ope
 | `get_sonic_similar_tracks` | `getSonicSimilarTracks` | Input `{track_id, count? (1..500, default 10), fields? (slim default)}`. Requires `sonicSimilarity` v1 (`ErrSonicSimilarityUnsupported` otherwise). Returns flat projected `Track` + `similarity` (`< 0` → `null`); warns on empty results. |
 | `get_sonic_path` | `findSonicPath` | Input `{start_track_id, end_track_id, count? (1..500, default 25), fields? (slim default)}`. Passes identical start/end IDs through; requires `sonicSimilarity` v1. Returns flat projected `Track` + `similarity` (`< 0` → `null`); warns on empty results. |
 
-#### Write Tools (13)
+#### Write Tools (15)
 
-All 13 write tools carry `RO: false`.
+All 15 write tools carry `RO: false`.
 
 | Tool Name | Upstream Endpoint(s) | `Destr / Idemp / Open` | Key Behavioral Contract |
 | :--- | :--- | :--- | :--- |
@@ -248,15 +249,25 @@ All 13 write tools carry `RO: false`.
 | `remove_star` | `unstar` | `false / true / false` | Same typed targets and all-empty rejection as `set_star`; returns `{ok: true}`. |
 | `set_rating` | `setRating` | `false / true / false` | `{target_type: "track" \| "album" \| "artist", target_id, rating: 1..5}`; rejects values outside `1..5` (incl. `0`); returns `{ok: true}`. |
 | `remove_rating` | `setRating` (`rating=0`) | `false / true / false` | `{target_type, target_id}`; clears rating via `rating=0`; returns `{ok: true}`. |
-| `set_play_queue` | `savePlayQueueByIndex` / `savePlayQueue` | `true / true / false` | Replaces full queue for non-empty `track_ids` with optional target/position; returns `{queued_count, effective_current_index?, effective_current_track_id?, fallback_note?}`. |
-| `delete_play_queue` | `savePlayQueueByIndex` / `savePlayQueue` | `true / true / false` | Clears queue with `id` omitted (never `id=""`); returns `{ok: true}` (Error `10` follows §5). |
+| `add_to_play_queue` | `getAlbum`? + `getPlayQueue*` + `savePlayQueue*` | `false / false / false` | Mutually exclusive `track_ids` (`<= 500`) or `album_ids` (`<= 50` albums, `<= 500` resolved tracks); optional `position: "append" \| "next"` (default `"append"`); preserves live cursor/`position_ms` (see edge cases); returns `{added_count, queued_count, inserted_at_index, effective_current_index?, effective_current_track_id?, fallback_note?}`. |
+| `remove_play_queue_tracks` | `getPlayQueue*` + `savePlayQueue*`? | `true / false / false` | Mutually exclusive `{index, track_id}` `pairs` (`<= 500`) or `remove_before_current: true`; rejects removing the active track; adjusts `current_index` while preserving `position_ms` (see edge cases); returns `{removed_count, queued_count, effective_current_index?, effective_current_track_id?, fallback_note?}`. |
+| `set_play_queue` | `savePlayQueueByIndex` / `savePlayQueue` | `true / true / false` | Replaces full queue for required `track_ids` (explicit `track_ids: []` clears the queue) with optional target/position; returns `{queued_count, effective_current_index?, effective_current_track_id?, fallback_note?}`. |
+| `delete_play_queue` | `savePlayQueueByIndex` / `savePlayQueue` | `true / true / false` | Clears queue with `id` omitted (never `id=""`); returns `{ok: true}` (Error `10` follows §5). Retained for `v1.x` compatibility. |
 | `set_scrobble` | `scrobble` | `true / false / true` | `{track_id, mode: "now_playing" \| "played", played_at?: RFC3339}`; maps `"played"` → `submission=true`, `"now_playing"` → `false`; rejects `played_at` on `now_playing` and pre-1970 (permits future, omits wire `time` when absent, converts to epoch ms); returns `{ok: true}`. |
 | `start_scan` | `startScan` | `true / true / false` | Statically listed unless `--read-only`; upstream enforces `adminRole`; returns `{ok: true, scanning, count?}` (omitting `count` when upstream `scanStatus.count` is absent). |
 
 **Play-queue & playlist-removal edge cases:**
 
 *   **`get_play_queue`:** Maps Error `70` and HTTP `200 status: "ok"` with an absent queue payload to the all-`null` header (`current_index`, `current_track_id`, `position_ms`, `username`, `changed`) plus an empty nested `tracks` envelope (`{items: [], returned: 0, limit, offset, has_more: false, scanned_count: 0, route, total: 0}`). On legacy `getPlayQueue`, sets `current_index` to the first matching 0-based index in `entry`, or `null` when absent.
+*   **`add_to_play_queue`:**
+    *   Resolves `album_ids` sequentially via `getAlbum` **before** acquiring `playQueueMu` (caching duplicate `album_id`s within the call while preserving repeated expansion and exact `getAlbum` track order); fails fast if any album is missing, has `0` tracks, or total resolved tracks exceed `500`. Leaves resulting total queue length uncapped.
+    *   On an empty live queue (Error `70`, omitted payload, or `0` entries), creates the queue with `current_index = 0` (`inserted_at_index = 0`) and `position_ms` omitted.
+    *   On a non-empty queue with `position: "append"`, appends at `len(entries)` preserving live `current_index` and `position_ms` (omitting both when absent/out-of-bounds). With `position: "next"`, inserts at `current_index + 1` preserving cursor/`position_ms`, or at index `0` (leaving `current_index`/`position_ms` unset) when the live queue has no active track.
+*   **`remove_play_queue_tracks`:**
+    *   With `remove_before_current: true`: fails fast if the queue is empty or has no active track; performs a 0-write no-op (`removed_count: 0`) when `current_index == 0`; otherwise drops `0..current_index-1`, sets `current_index = 0`, and preserves `position_ms`.
+    *   With `pairs`: rejects out-of-bounds indices, duplicate indices, `{index, track_id}` mismatches (reporting actual vs. expected), and any pair matching the live `current_index` (directing callers to `set_play_queue`). Adjusts `current_index` for removed predecessors while preserving `position_ms`; removing all remaining non-active tracks (when `current_index` is `null`) clears the queue via empty `savePlayQueue*` (`queued_count: 0`).
 *   **`set_play_queue`:**
+    *   Requires `track_ids` (rejecting omitted or `null` `track_ids`); explicit `track_ids: []` clears the queue via empty `savePlayQueue*` returning `{queued_count: 0}` and rejects `current_index`, `current_track_id`, or `position_ms`.
     *   Validates `current_index` bounds or `current_track_id` membership; rejects setting both simultaneously, `position_ms < 0`, or `position_ms` without a target.
     *   Omits wire `position` when `position_ms` is absent, and omits `current`/`currentIndex` when neither target is passed.
     *   Emits both `effective_current_index` and `effective_current_track_id` whenever either target is passed (and omits both when neither is passed).
@@ -421,14 +432,14 @@ Results from every route pass through the same AND-combined local predicates (ex
 
 ## Risks & Limits
 
-1. **TOCTOU window on `remove_playlist_tracks`:** OpenSubsonic lacks ETags on `updatePlaylist`, so external edits between `getPlaylist` and `updatePlaylist` can shift indices. *Mitigation:* pre-write `{index, track_id}` verification, `playlistMu`, and descending indices (§3).
+1. **TOCTOU window on `remove_playlist_tracks` and incremental play-queue tools:** OpenSubsonic lacks ETags or compare-and-swap on `updatePlaylist` and `savePlayQueue*`, so external clients editing a playlist or changing playback between read and write can race with the mutation. *Mitigation:* pre-write `{index, track_id}` verification, descending indices, `playlistMu`/`playQueueMu` (serializing concurrent in-process MCP calls), and resolving `album_ids` before locking `playQueueMu` (§3).
 2. **Server-side page-size clamping:** Servers clamping requested `500`-item pages to 50–100 items cap scans at 5,000–10,000 items under `--max-pages=100`. *Mitigation:* fail fast with narrower-filter guidance and configurable `--max-pages`.
 3. **Unpaginated response-size ceiling:** `getStarred2` (also used by `list_artists(starred=true)`), `getPlaylist`, `getPlayQueue*`, and `getAlbum` are unpaginated and fail with `ErrResponseTooLarge` past `--max-response-bytes` (`16 MiB`). *Mitigation:* raise `--max-response-bytes`.
 4. **Indeterminate write outcomes:** Non-retryable writes failing on timeout, reset, or HTTP `502`/`504` may have succeeded upstream. *Mitigation:* return `ErrIndeterminateWrite` directing live-state inspection (§5).
 5. **Non-`formPost` `GET` URL ceiling:** Without `formPost`, the `2048`-byte URL cap fits roughly 38–50 UUID `track_ids` (or ~85–90 removal indices) per call. *Mitigation:* fail fast with `ErrURLTooLong` and batch-splitting guidance (§1).
 6. **Non-loopback `http://` exposure:** Plaintext HTTP exposes `apiKey` directly and salted MD5 tokens to offline cracking; `stderr` warnings may not surface in `stdio` harnesses. *Mitigation:* emit `slog.Warn` and expect HTTPS or VPN transport.
 7. **Process-lifetime capability cache:** Cached `formPost`, `indexBasedQueue`, `apiKeyAuthentication`, `topSongsByArtistId`, and `sonicSimilarity` flags persist until process restart. *Mitigation:* restart after upgrading or reconfiguring the upstream server.
-8. **Legacy play-queue limits:** Without `indexBasedQueue`, `savePlayQueue` collapses duplicate-track `current_index` to first occurrence, and servers rejecting empty saves fail `delete_play_queue` with Error `10`. *Mitigation:* enable `indexBasedQueue` or inspect `fallback_note` and Error `10` messages (§3).
+8. **Legacy play-queue limits:** Without `indexBasedQueue`, `savePlayQueue` collapses duplicate-track `current_index` to first occurrence, and servers rejecting empty saves fail `delete_play_queue`, `set_play_queue([])`, and full `remove_play_queue_tracks` clears with Error `10`. *Mitigation:* enable `indexBasedQueue` or inspect `fallback_note` and Error `10` messages (§3).
 9. **`list_tracks(artist_id)` album-artist scope:** `getArtist+getAlbum` omits guest and compilation appearances. *Mitigation:* use `list_tracks(query="<artist name>")` to include track-only appearances.
 10. **Pure-Go `stdout` isolation (`CGO_ENABLED=0`):** Enabling CGO allows C writes to fd `1` to bypass `os.Stdout` redirection and corrupt JSON-RPC framing. *Mitigation:* keep `CGO_ENABLED=0` in Nix and Go builds.
 11. **Unsorted `offset` stability:** Paginating unsorted queries with `offset > 0` assumes stable upstream ordering across calls. *Mitigation:* pass explicit `sort_by`.

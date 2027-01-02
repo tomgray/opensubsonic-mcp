@@ -1,6 +1,6 @@
 # Tools
 
-`opensubsonic-mcp` exposes 31 MCP tools: 18 read-only tools and 13 write tools.
+`opensubsonic-mcp` exposes 33 MCP tools: 18 read-only tools and 15 write tools.
 
 ## Read Tools (18)
 
@@ -25,7 +25,7 @@
 | `get_sonic_similar_tracks` | Returns sonically similar tracks with scores (requires `sonicSimilarity` v1). |
 | `get_sonic_path` | Returns a sonic path between two tracks with scores (requires `sonicSimilarity` v1). |
 
-## Write Tools (13)
+## Write Tools (15)
 
 All write tools are hidden and disabled when `--read-only` is passed.
 
@@ -40,8 +40,10 @@ All write tools are hidden and disabled when `--read-only` is passed.
 | `remove_star` | Unstars tracks, albums, and/or artists (up to 500 IDs). |
 | `set_rating` | Sets a user rating (1–5) on a track, album, or artist. |
 | `remove_rating` | Clears the user rating on a track, album, or artist. |
-| `set_play_queue` | Replaces the saved cross-device play queue (requires `indexBasedQueue`). |
-| `delete_play_queue` | Clears the saved cross-device play queue (requires `indexBasedQueue`). |
+| `add_to_play_queue` | Appends tracks or whole albums (`album_ids`) to the play queue, or inserts them next after the active track (supports `indexBasedQueue` with legacy fallback). |
+| `remove_play_queue_tracks` | Removes verified `{index, track_id}` pairs (refusing the active track) or trims tracks before the active track while keeping `position_ms` intact (supports `indexBasedQueue` with legacy fallback). |
+| `set_play_queue` | Replaces the saved cross-device play queue, or clears it with `track_ids: []` (supports `indexBasedQueue` with legacy fallback). |
+| `delete_play_queue` | Clears the saved cross-device play queue (supports `indexBasedQueue` with legacy fallback; retained for `v1.x` compatibility). |
 | `set_scrobble` | Submits a `now_playing` update or played scrobble for a track. |
 | `start_scan` | Triggers a server-side library rescan (requires server admin role). |
 
